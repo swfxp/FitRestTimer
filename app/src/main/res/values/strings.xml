@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">组间休息</string>
+
+    <string name="channel_rest_running_name">休息倒计时</string>
+    <string name="channel_rest_running_desc">休息期间显示剩余时间</string>
+    <string name="channel_rest_done_name">休息完成提醒</string>
+    <string name="channel_rest_done_desc">休息倒计时结束时提醒一次</string>
+
+    <string name="notif_running_title">休息中 · %1$s</string>
+    <string name="notif_running_text">点按打开计时器</string>
+    <string name="notif_add_time">＋30秒</string>
+    <string name="notif_end_rest">结束休息</string>
+    <string name="notif_done_title">休息已完成</string>
+    <string name="notif_done_text">%1$s 已结束，点按查看</string>
+    <string name="notif_next_set_title">已进入下一组</string>
+    <string name="notif_next_set_text">%1$s 休息已结束，已进入下一组，点按查看</string>
+</resources>
