@@ -7,6 +7,7 @@ import com.fitrest.timer.alarm.RestAlarmScheduler
 import com.fitrest.timer.data.db.dao.RestRecordDao
 import com.fitrest.timer.data.db.entity.RestRecordEntity
 import com.fitrest.timer.data.prefs.TimerStateStore
+import com.fitrest.timer.domain.CompletionNotificationPolicy
 import com.fitrest.timer.domain.model.ActiveRest
 import com.fitrest.timer.domain.model.RestEndReason
 import com.fitrest.timer.domain.model.TimerPhase
@@ -41,6 +42,26 @@ class TimerRepository(
 
     private val _soundEnabled = MutableStateFlow(stateStore.isSoundEnabled())
     val soundEnabled: StateFlow<Boolean> = _soundEnabled.asStateFlow()
+
+    private val _keyHapticsEnabled = MutableStateFlow(stateStore.isKeyHapticsEnabled())
+    val keyHapticsEnabled: StateFlow<Boolean> = _keyHapticsEnabled.asStateFlow()
+
+    /**
+     * 用户当前是否正在前台看对应的休息页面。
+     * 仅用于决定到点时是否还需要发结束通知；不改变计时状态。
+     */
+    @Volatile
+    private var timerPageVisible: Boolean = false
+
+    @Volatile
+    private var workoutRestVisible: Boolean = false
+
+    /** 串行化“完成通知”的发布与撤回，避免到点瞬间开始新一轮时旧通知残留。 */
+    private val reminderLock = Any()
+
+    /** 自动模式切组后仍允许发布“已进入下一组”通知的那次休息。 */
+    @Volatile
+    private var autoSwitchedRecordId: String? = null
 
     /**
      * 所有休息记录的写入串行化，保证“插入 -> 调整 -> 到点 -> 结束”
@@ -84,23 +105,8 @@ class TimerRepository(
         workoutSetId: String? = null,
         autoStartNextSet: Boolean = false,
     ) {
-        val current = _phase.value
-        if ((current is TimerPhase.Running || current is TimerPhase.Paused) && !replace) {
-            return
-        }
-
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
-
-        when (current) {
-            is TimerPhase.Running ->
-                dismissEarly(current.rest, nowWall, RestEndReason.REPLACED)
-            is TimerPhase.Finished ->
-                dismissCompleted(current.rest, nowWall)
-            is TimerPhase.Paused ->
-                dismissEarly(current.rest, nowWall, RestEndReason.REPLACED)
-            TimerPhase.Idle -> Unit
-        }
 
         val recordId = UUID.randomUUID().toString()
         val rest = ActiveRest(
@@ -119,8 +125,30 @@ class TimerRepository(
             autoStartNextSet = autoStartNextSet,
         )
 
-        _phase.value = TimerPhase.Running(rest)
-        stateStore.saveRunning(rest)
+        // 先切到新休息并落盘，再撤掉上一轮残留的“休息已结束”提醒；
+        // 与到点回调/通知发布共用 reminderLock，避免旧提醒在换轮瞬间回弹。
+        val current = synchronized(reminderLock) {
+            val phaseNow = _phase.value
+            if ((phaseNow is TimerPhase.Running || phaseNow is TimerPhase.Paused) && !replace) {
+                return
+            }
+            autoSwitchedRecordId = null
+            _phase.value = TimerPhase.Running(rest)
+            stateStore.saveRunning(rest)
+            notifications.clearCompleted()
+            phaseNow
+        }
+
+        when (current) {
+            is TimerPhase.Running ->
+                dismissEarly(current.rest, nowWall, RestEndReason.REPLACED)
+            is TimerPhase.Finished ->
+                dismissCompleted(current.rest, nowWall)
+            is TimerPhase.Paused ->
+                dismissEarly(current.rest, nowWall, RestEndReason.REPLACED)
+            TimerPhase.Idle -> Unit
+        }
+
         Log.i(
             TAG,
             "start rest record=$recordId preset=$presetName " +
@@ -169,7 +197,12 @@ class TimerRepository(
         val running = _phase.value as? TimerPhase.Running ?: return
         val nowElapsed = SystemClock.elapsedRealtime()
         if (nowElapsed >= running.rest.endAtElapsed) {
-            scope.launch { checkCompletion() }
+            scope.launch {
+                checkCompletion(
+                    expectedRecordId = running.rest.recordId,
+                    expectedEndAtElapsed = running.rest.endAtElapsed,
+                )
+            }
             return
         }
 
@@ -194,7 +227,16 @@ class TimerRepository(
     /** 用户结束休息（倒计时中、暂离或已完成状态都适用）。 */
     fun endRest(reason: RestEndReason = RestEndReason.USER_ENDED) {
         val nowWall = System.currentTimeMillis()
-        when (val current = _phase.value) {
+        val current = synchronized(reminderLock) {
+            val phaseNow = _phase.value
+            autoSwitchedRecordId = null
+            _phase.value = TimerPhase.Idle
+            stateStore.clear()
+            notifications.clearCompleted()
+            phaseNow
+        }
+        alarmScheduler.cancel()
+        when (current) {
             is TimerPhase.Running ->
                 dismissEarly(current.rest, nowWall, reason)
             is TimerPhase.Finished ->
@@ -203,9 +245,6 @@ class TimerRepository(
                 dismissEarly(current.rest, nowWall, reason)
             TimerPhase.Idle -> Unit
         }
-        _phase.value = TimerPhase.Idle
-        stateStore.clear()
-        alarmScheduler.cancel()
         RestTimerService.stop(context)
         Log.i(TAG, "end rest -> idle reason=${reason.dbValue}")
     }
@@ -219,7 +258,12 @@ class TimerRepository(
         val nowElapsed = SystemClock.elapsedRealtime()
         val remaining = running.rest.endAtElapsed - nowElapsed
         if (remaining <= 0L) {
-            scope.launch { checkCompletion() }
+            scope.launch {
+                checkCompletion(
+                    expectedRecordId = running.rest.recordId,
+                    expectedEndAtElapsed = running.rest.endAtElapsed,
+                )
+            }
             return false
         }
         _phase.value = TimerPhase.Paused(running.rest, remaining)
@@ -255,10 +299,14 @@ class TimerRepository(
 
     /** 撤销“完成本组”时丢弃由它启动的休息，不写结束原因（记录会被删除）。 */
     fun discardRest(recordId: String): Boolean {
-        val current = currentRest() ?: return false
-        if (current.recordId != recordId) return false
-        _phase.value = TimerPhase.Idle
-        stateStore.clear()
+        synchronized(reminderLock) {
+            val current = currentRest() ?: return false
+            if (current.recordId != recordId) return false
+            autoSwitchedRecordId = null
+            _phase.value = TimerPhase.Idle
+            stateStore.clear()
+            notifications.clearCompleted()
+        }
         alarmScheduler.cancel()
         RestTimerService.stop(context)
         Log.i(TAG, "rest discarded record=$recordId")
@@ -277,12 +325,16 @@ class TimerRepository(
      * 还残留一条“休息已完成”。休息记录本身保留 auto_switched_at。
      */
     fun clearFinishedRest(recordId: String): Boolean {
-        val current = _phase.value
-        if (current !is TimerPhase.Finished || current.rest.recordId != recordId) {
-            return false
+        synchronized(reminderLock) {
+            val current = _phase.value
+            if (current !is TimerPhase.Finished || current.rest.recordId != recordId) {
+                return false
+            }
+            // 自动模式在后台仍保留“已进入下一组”完成通知，因此这里不撤完成通知。
+            autoSwitchedRecordId = recordId
+            _phase.value = TimerPhase.Idle
+            stateStore.clear()
         }
-        _phase.value = TimerPhase.Idle
-        stateStore.clear()
         alarmScheduler.cancel()
         RestTimerService.stop(context)
         Log.i(TAG, "finished rest cleared after auto switch record=$recordId")
@@ -298,22 +350,113 @@ class TimerRepository(
         stateStore.setSoundEnabled(enabled)
     }
 
+    fun setKeyHapticsEnabled(enabled: Boolean) {
+        _keyHapticsEnabled.value = enabled
+        stateStore.setKeyHapticsEnabled(enabled)
+    }
+
+    fun setTimerPageVisible(visible: Boolean) {
+        timerPageVisible = visible
+    }
+
+    fun setWorkoutRestVisible(visible: Boolean) {
+        workoutRestVisible = visible
+    }
+
+    /**
+     * 用户回到应用、开始下一组或开始新一轮时调用：
+     * 只撤掉“休息已结束”通知并记录已查看，不改变计时阶段、超时显示或休息记录。
+     * 重复调用安全。
+     */
+    fun clearCompletedReminder() {
+        synchronized(reminderLock) {
+            val finished = _phase.value as? TimerPhase.Finished
+            if (finished != null) {
+                stateStore.markCompletionViewed(finished.rest.recordId)
+            }
+            autoSwitchedRecordId = null
+            notifications.clearCompleted()
+        }
+    }
+
+    /** Activity 进入前台或收到新的打开 Intent 时调用。 */
+    fun onAppForeground() {
+        clearCompletedReminder()
+    }
+
     // ------------------------------------------------------------- completion
 
     /**
      * 领取“倒计时到点”事件并播放一次提醒。三个入口（前台服务延时检查、
      * AlarmManager 广播、界面到 0 检查）共用这一个原子操作，保证只提醒一次。
+     * 传入 expectedRecordId / expectedEndAtElapsed 后，迟到的旧回调会被拒绝。
      */
-    suspend fun checkCompletion(): Boolean {
-        val claimed = stateStore.claimCompletion() ?: return false
+    suspend fun checkCompletion(
+        expectedRecordId: String? = null,
+        expectedEndAtElapsed: Long? = null,
+    ): Boolean {
+        val claimed = stateStore.claimCompletion(
+            expectedRecordId = expectedRecordId,
+            expectedEndAtElapsed = expectedEndAtElapsed,
+        ) ?: return false
         Log.i(TAG, "completion claimed record=${claimed.recordId}")
-        _phase.value = TimerPhase.Finished(claimed)
+
+        // 领取后再次确认当前仍是这次休息；如果用户恰好在到点瞬间
+        // 结束了旧休息或开启了新一轮，不再播放旧提醒。
+        // 进程在到点后才启动时，内存阶段可能已经是 restore() 得到的 Finished。
+        val accepted = synchronized(reminderLock) {
+            val current = _phase.value
+            val sameRest = when (current) {
+                is TimerPhase.Running -> current.rest.recordId == claimed.recordId
+                is TimerPhase.Finished -> current.rest.recordId == claimed.recordId
+                else -> false
+            }
+            if (sameRest) {
+                _phase.value = TimerPhase.Finished(claimed)
+                true
+            } else {
+                false
+            }
+        }
+        if (!accepted) {
+            synchronized(reminderLock) { notifications.clearCompleted() }
+            Log.i(TAG, "completion ignored, rest changed record=${claimed.recordId}")
+            return false
+        }
+
         withContext(NonCancellable) {
             withContext(dbDispatcher) {
                 restRecordDao.markCountdownCompleted(claimed.recordId, claimed.endAtWall)
             }
             RestAlertPlayer.play(context, _soundEnabled.value)
-            notifications.showCompleted(claimed)
+            synchronized(reminderLock) {
+                val current = _phase.value
+                val stillRelevant = (current is TimerPhase.Finished &&
+                    current.rest.recordId == claimed.recordId) ||
+                    autoSwitchedRecordId == claimed.recordId
+                if (!stillRelevant) {
+                    // 到点后用户已经结束或开始了新一轮，不留下旧结束通知。
+                    notifications.clearCompleted()
+                } else {
+                    val shouldPost = CompletionNotificationPolicy.shouldPostCompleted(
+                        isWorkoutRest = claimed.isWorkoutRest,
+                        timerPageVisible = timerPageVisible,
+                        workoutRestVisible = workoutRestVisible,
+                    )
+                    if (shouldPost) {
+                        notifications.showCompleted(claimed)
+                    } else {
+                        // 用户正在前台看对应的休息页面：保留页面提示和声音/振动，
+                        // 不留下结束通知。已到点（alerted）与已查看（completionViewed）分开记录。
+                        stateStore.markCompletionViewed(claimed.recordId)
+                        notifications.clearCompleted()
+                        Log.i(
+                            TAG,
+                            "completion visible in foreground, notification skipped record=${claimed.recordId}",
+                        )
+                    }
+                }
+            }
         }
         return true
     }

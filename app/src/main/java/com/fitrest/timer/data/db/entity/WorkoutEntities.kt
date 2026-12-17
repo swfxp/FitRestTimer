@@ -44,6 +44,13 @@ data class WorkoutSessionEntity(
     /** RUNNING / COMPLETED / ABANDONED */
     @ColumnInfo(name = "status")
     val status: String,
+
+    /**
+     * 是否由用户提前结束。null 表示旧版本记录没有保存该字段；
+     * 展示时只根据实际完成组数推断，不补造完成数据。
+     */
+    @ColumnInfo(name = "ended_early")
+    val endedEarly: Boolean? = null,
 )
 
 /**

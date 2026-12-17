@@ -12,7 +12,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,26 +20,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,12 +58,22 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitrest.timer.data.db.entity.PresetEntity
 import com.fitrest.timer.domain.TimerMath
 import com.fitrest.timer.domain.model.ActiveRest
 import com.fitrest.timer.domain.model.TimerPhase
+import com.fitrest.timer.ui.components.AppPageHeader
+import com.fitrest.timer.ui.components.CircleIconButton
+import com.fitrest.timer.ui.components.CountdownText
+import com.fitrest.timer.ui.components.HapticKind
+import com.fitrest.timer.ui.components.cappedSp
+import com.fitrest.timer.ui.components.rememberHapticInteractionSource
+import com.fitrest.timer.ui.theme.AppShapes
+import com.fitrest.timer.ui.theme.AppSizes
+import com.fitrest.timer.ui.theme.AppSpacing
 import kotlinx.coroutines.delay
 
 @Composable
@@ -82,7 +87,6 @@ fun TimerScreen(
 ) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
-    val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -94,6 +98,9 @@ fun TimerScreen(
     }
     var showExactAlarmPrompt by remember { mutableStateOf(false) }
     var showBackgroundGuide by remember { mutableStateOf(false) }
+    var lifecycleResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
 
     fun maybeShowBackgroundGuide() {
         if (!viewModel.wasBackgroundGuideShown()) {
@@ -140,6 +147,11 @@ fun TimerScreen(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> lifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> lifecycleResumed = false
+                else -> Unit
+            }
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsEnabled = areNotificationsEnabledNow(context)
                 exactAlarmsAllowed = canScheduleExactAlarms(context)
@@ -150,6 +162,21 @@ fun TimerScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 只有计时页处于前台且当前没有进行中的训练时，才视为用户正在看独立计时器。
+    LifecycleResumeEffect(workoutActive) {
+        viewModel.setTimerPageVisible(!workoutActive)
+        onPauseOrDispose {
+            viewModel.setTimerPageVisible(false)
+        }
+    }
+
+    // 正在看计时页时到点：页面提示和声音/振动照常，结束通知不保留。
+    LaunchedEffect(workoutActive, phase, lifecycleResumed) {
+        if (lifecycleResumed && !workoutActive && phase is TimerPhase.Finished) {
+            viewModel.clearCompletedReminder()
+        }
     }
 
     var nowElapsed by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -167,7 +194,7 @@ fun TimerScreen(
     var pendingReplace by remember { mutableStateOf<PresetEntity?>(null) }
 
     val running = phase as? TimerPhase.Running
-    var completionRequested by remember(running?.rest?.recordId) {
+    var completionRequested by remember(running?.rest?.recordId, running?.rest?.endAtElapsed) {
         mutableStateOf(false)
     }
 
@@ -180,25 +207,29 @@ fun TimerScreen(
             nowElapsed >= current.rest.endAtElapsed
         ) {
             completionRequested = true
-            viewModel.checkCompletion()
+            viewModel.checkCompletion(
+                expectedRecordId = current.rest.recordId,
+                expectedEndAtElapsed = current.rest.endAtElapsed,
+            )
         }
     }
+
+    val replaceHaptic = rememberHapticInteractionSource(HapticKind.KeyPress)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(
+                horizontal = AppSpacing.pageHorizontal,
+                vertical = AppSpacing.pageVertical,
+            ),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Filled.Settings, contentDescription = "设置")
-            }
-        }
+        AppPageHeader(
+            title = "组间休息",
+            subtitle = "点选预设，开始休息",
+            onOpenSettings = onOpenSettings,
+        )
 
         if (workoutActive) {
             ActiveWorkoutCard(
@@ -209,13 +240,11 @@ fun TimerScreen(
             when (val current = phase) {
                 TimerPhase.Idle -> IdleContent(
                     presets = presets,
-                    soundEnabled = soundEnabled,
                     notificationsEnabled = notificationsEnabled,
                     exactAlarmsAllowed = exactAlarmsAllowed,
                     batteryOptimizationsIgnored = batteryOptimizationsIgnored,
                     onStart = viewModel::start,
                     onEdit = { editingPreset = it },
-                    onSoundChange = viewModel::setSoundEnabled,
                     onOpenNotificationSettings = { openNotificationSettings(context) },
                     onOpenExactAlarmSettings = { openExactAlarmSettings(context) },
                     onOpenBatterySettings = { requestIgnoreBatteryOptimizations(context) },
@@ -245,6 +274,8 @@ fun TimerScreen(
                 )
             }
         }
+
+        Spacer(Modifier.height(AppSpacing.sectionLarge))
     }
 
     editingPreset?.let { preset ->
@@ -261,6 +292,7 @@ fun TimerScreen(
     pendingReplace?.let { preset ->
         AlertDialog(
             onDismissRequest = { pendingReplace = null },
+            shape = AppShapes.dialog,
             title = { Text("正在休息中") },
             text = {
                 Text(
@@ -273,7 +305,8 @@ fun TimerScreen(
                     onClick = {
                         viewModel.replace(preset)
                         pendingReplace = null
-                    }
+                    },
+                    interactionSource = replaceHaptic,
                 ) { Text("切换并重新计时") }
             },
             dismissButton = {
@@ -288,6 +321,7 @@ fun TimerScreen(
                 showExactAlarmPrompt = false
                 maybeShowBackgroundGuide()
             },
+            shape = AppShapes.dialog,
             title = { Text("允许“闹钟和提醒”") },
             text = {
                 Text(
@@ -320,6 +354,7 @@ fun TimerScreen(
     if (showBackgroundGuide) {
         AlertDialog(
             onDismissRequest = { showBackgroundGuide = false },
+            shape = AppShapes.dialog,
             title = { Text("允许自启动与后台运行") },
             text = {
                 Text(
@@ -351,106 +386,59 @@ fun TimerScreen(
 @Composable
 private fun IdleContent(
     presets: List<PresetEntity>,
-    soundEnabled: Boolean,
     notificationsEnabled: Boolean,
     exactAlarmsAllowed: Boolean,
     batteryOptimizationsIgnored: Boolean,
     onStart: (PresetEntity) -> Unit,
     onEdit: (PresetEntity) -> Unit,
-    onSoundChange: (Boolean) -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
 ) {
-    Text(
-        text = "组间休息",
-        style = MaterialTheme.typography.headlineMedium,
-        fontWeight = FontWeight.Bold,
-    )
-    Text(
-        text = "点一下预设，立即开始计时。",
-        style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-
-    if (!notificationsEnabled) {
-        PermissionHint(
-            text = "通知权限未开启，锁屏时可能看不到到点提醒。前台计时仍可正常使用。",
-            action = "去开启通知",
-            onClick = onOpenNotificationSettings,
-        )
-    }
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmsAllowed) {
-        PermissionHint(
-            text = "未允许“闹钟和提醒”，锁屏到点提醒可能延迟。",
-            action = "去设置",
-            onClick = onOpenExactAlarmSettings,
-        )
-    }
-
-    // 通知与精确闹钟都正常时，再提示关闭电池优化，避免一次堆太多提示。
-    val primaryPermissionsReady = notificationsEnabled &&
-        (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || exactAlarmsAllowed)
-    if (primaryPermissionsReady && !batteryOptimizationsIgnored) {
-        PermissionHint(
-            text = "系统可能限制后台运行。允许本应用后台运行后，锁屏提醒更可靠。",
-            action = "去设置",
-            onClick = onOpenBatterySettings,
-        )
-    }
-
-    if (presets.isEmpty()) {
-        Text(
-            text = "正在加载预设…",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    } else {
-        presets.forEach { preset ->
-            PresetCard(
-                preset = preset,
-                onStart = { onStart(preset) },
-                onEdit = { onEdit(preset) },
+    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.cardGap)) {
+        if (!notificationsEnabled) {
+            PermissionHint(
+                text = "通知权限未开启，锁屏时可能看不到到点提醒。前台计时仍可正常使用。",
+                action = "去开启通知",
+                onClick = onOpenNotificationSettings,
             )
         }
-    }
 
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        ),
-        shape = RoundedCornerShape(20.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "到点提示音",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = "关闭后仅震动",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmsAllowed) {
+            PermissionHint(
+                text = "未允许“闹钟和提醒”，锁屏到点提醒可能延迟。",
+                action = "去设置",
+                onClick = onOpenExactAlarmSettings,
+            )
+        }
+
+        // 通知与精确闹钟都正常时，再提示关闭电池优化，避免一次堆太多提示。
+        val primaryPermissionsReady = notificationsEnabled &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || exactAlarmsAllowed)
+        if (primaryPermissionsReady && !batteryOptimizationsIgnored) {
+            PermissionHint(
+                text = "系统可能限制后台运行。允许本应用后台运行后，锁屏提醒更可靠。",
+                action = "去设置",
+                onClick = onOpenBatterySettings,
+            )
+        }
+
+        if (presets.isEmpty()) {
+            Text(
+                text = "正在加载预设…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            presets.forEach { preset ->
+                PresetCard(
+                    preset = preset,
+                    onStart = { onStart(preset) },
+                    onEdit = { onEdit(preset) },
                 )
             }
-            Switch(
-                checked = soundEnabled,
-                onCheckedChange = onSoundChange,
-            )
         }
     }
-
-    Text(
-        text = "计时按系统时间计算，切换页面、切到后台或锁屏后仍会继续。",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }
 
 @Composable
@@ -459,48 +447,49 @@ private fun PresetCard(
     onStart: () -> Unit,
     onEdit: () -> Unit,
 ) {
+    val hapticSource = rememberHapticInteractionSource(HapticKind.KeyPress)
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onStart),
-        shape = RoundedCornerShape(20.dp),
+        onClick = onStart,
+        modifier = Modifier.fillMaxWidth(),
+        shape = AppShapes.largeCard,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         ),
+        interactionSource = hapticSource,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp, top = 18.dp, bottom = 18.dp),
+                .padding(
+                    start = AppSpacing.largeCardPadding,
+                    end = 16.dp,
+                    top = AppSpacing.largeCardPadding,
+                    bottom = AppSpacing.largeCardPadding,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = preset.name,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "组间休息",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                text = preset.name,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.weight(1f),
+            )
             Text(
                 text = TimerMath.formatPresetDuration(preset.durationSeconds),
-                fontSize = 32.sp,
+                fontSize = cappedSp(34f),
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
-            Spacer(Modifier.width(4.dp))
-            IconButton(onClick = onEdit) {
-                Icon(
-                    imageVector = Icons.Filled.Edit,
-                    contentDescription = "编辑「${preset.name}」",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Spacer(Modifier.width(8.dp))
+            CircleIconButton(
+                onClick = onEdit,
+                contentDescription = "编辑「${preset.name}」",
+                icon = Icons.Filled.Edit,
+                containerColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.10f),
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
         }
     }
 }
@@ -515,12 +504,12 @@ private fun PermissionHint(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.secondaryContainer
         ),
-        shape = RoundedCornerShape(16.dp),
+        shape = AppShapes.card,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = AppSpacing.cardPadding, end = 8.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -529,7 +518,10 @@ private fun PermissionHint(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
-            TextButton(onClick = onClick) { Text(action) }
+            TextButton(
+                onClick = onClick,
+                modifier = Modifier.heightIn(min = AppSizes.minTouch),
+            ) { Text(action) }
         }
     }
 }
@@ -562,6 +554,8 @@ private fun RunningContent(
         timeText.length >= 5 -> 76.sp
         else -> 104.sp
     }
+    val tickHaptic = rememberHapticInteractionSource(HapticKind.Tick)
+    val keyHaptic = rememberHapticInteractionSource(HapticKind.KeyPress)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -579,15 +573,10 @@ private fun RunningContent(
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.SemiBold,
         )
-        Text(
+        CountdownText(
             text = timeText,
             fontSize = timeFontSize,
             lineHeight = timeLineHeight,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            textAlign = TextAlign.Center,
-            color = MaterialTheme.colorScheme.onBackground,
         )
         LinearProgressIndicator(
             progress = { progress },
@@ -597,28 +586,25 @@ private fun RunningContent(
                 .clip(CircleShape),
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        OutlinedButton(
+            onClick = onAddTime,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = AppSizes.primaryButton),
+            shape = AppShapes.pill,
+            interactionSource = tickHaptic,
         ) {
-            OutlinedButton(
-                onClick = onAddTime,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(64.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Text("＋30秒", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Button(
-                onClick = onEnd,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(64.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Text("结束休息", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            }
+            Text("＋30秒", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Button(
+            onClick = onEnd,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = AppSizes.primaryButtonLarge),
+            shape = AppShapes.pill,
+            interactionSource = keyHaptic,
+        ) {
+            Text("结束休息", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         }
 
         Spacer(Modifier.height(4.dp))
@@ -637,9 +623,12 @@ private fun RunningContent(
         ) {
             presets.forEach { preset ->
                 val selected = preset.id == rest.presetId
+                val chipHaptic = rememberHapticInteractionSource(HapticKind.KeyPress)
                 FilterChip(
                     selected = selected,
                     onClick = { if (!selected) onSwitchPreset(preset) },
+                    shape = AppShapes.pill,
+                    interactionSource = if (selected) null else chipHaptic,
                     label = {
                         Text(
                             "${preset.name} ${TimerMath.formatPresetDuration(preset.durationSeconds)}"
@@ -649,7 +638,7 @@ private fun RunningContent(
             }
         }
         Text(
-            text = "切换前会先确认，不会无提示重置当前计时。",
+            text = "切换会先确认，不会静默重置当前计时。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.align(Alignment.Start),
@@ -673,6 +662,8 @@ private fun FinishedContent(
         overtimeText.length >= 5 -> 60.sp
         else -> 76.sp
     }
+    val endHaptic = rememberHapticInteractionSource(HapticKind.KeyPress)
+    val againHaptic = rememberHapticInteractionSource(HapticKind.KeyPress)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -699,47 +690,33 @@ private fun FinishedContent(
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(
+        CountdownText(
             text = overtimeText,
             fontSize = overtimeFontSize,
             lineHeight = 84.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.secondary,
         )
 
-        Row(
+        OutlinedButton(
+            onClick = onEnd,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .heightIn(min = AppSizes.primaryButton),
+            shape = AppShapes.pill,
+            interactionSource = endHaptic,
         ) {
-            Button(
-                onClick = onAgain,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(64.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Text("再来一次", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            }
-            OutlinedButton(
-                onClick = onEnd,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(64.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Text("结束", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            }
+            Text("结束", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
-
-        Text(
-            text = "仅记录计时器结果；未记录实际开始下一组的时间，\n因此不会把它当作真实组间休息时长。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
+        Button(
+            onClick = onAgain,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = AppSizes.primaryButtonLarge),
+            shape = AppShapes.pill,
+            interactionSource = againHaptic,
+        ) {
+            Text("再来一次", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -752,6 +729,20 @@ private fun PausedContent(
     onResume: () -> Unit,
     onEnd: () -> Unit,
 ) {
+    val remainingText = TimerMath.formatCountdown(remainingMillis)
+    val remainingFontSize = when {
+        remainingText.length >= 7 -> 44.sp
+        remainingText.length >= 5 -> 56.sp
+        else -> 76.sp
+    }
+    val remainingLineHeight = when {
+        remainingText.length >= 7 -> 52.sp
+        remainingText.length >= 5 -> 64.sp
+        else -> 88.sp
+    }
+    val endHaptic = rememberHapticInteractionSource(HapticKind.KeyPress)
+    val resumeHaptic = rememberHapticInteractionSource(HapticKind.KeyPress)
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -769,11 +760,10 @@ private fun PausedContent(
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(
-            text = TimerMath.formatCountdown(remainingMillis),
-            fontSize = 76.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
+        CountdownText(
+            text = remainingText,
+            fontSize = remainingFontSize,
+            lineHeight = remainingLineHeight,
         )
         Text(
             text = "恢复后会从剩余时间继续，不会触发过期提醒。",
@@ -781,28 +771,25 @@ private fun PausedContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        OutlinedButton(
+            onClick = onEnd,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = AppSizes.primaryButton),
+            shape = AppShapes.pill,
+            interactionSource = endHaptic,
         ) {
-            Button(
-                onClick = onResume,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(64.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Text("继续休息", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            }
-            OutlinedButton(
-                onClick = onEnd,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(64.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Text("结束", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            }
+            Text("结束", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Button(
+            onClick = onResume,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = AppSizes.primaryButtonLarge),
+            shape = AppShapes.pill,
+            interactionSource = resumeHaptic,
+        ) {
+            Text("继续休息", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -818,12 +805,12 @@ private fun ActiveWorkoutCard(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
         ),
-        shape = RoundedCornerShape(24.dp),
+        shape = AppShapes.largeCard,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(AppSpacing.largeCardPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -845,8 +832,8 @@ private fun ActiveWorkoutCard(
                 onClick = onReturnToWorkout,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp),
-                shape = RoundedCornerShape(18.dp),
+                    .heightIn(min = AppSizes.primaryButton),
+                shape = AppShapes.pill,
             ) {
                 Text("返回训练", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             }

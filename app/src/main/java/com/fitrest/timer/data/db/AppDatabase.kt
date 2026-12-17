@@ -30,7 +30,7 @@ import com.fitrest.timer.data.db.entity.WorkoutSetEntity
         WorkoutSetEntity::class,
         RestRecordEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -41,7 +41,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun workoutDao(): WorkoutDao
 
     companion object {
-        const val VERSION = 3
+        const val VERSION = 4
         private const val DB_NAME = "fitrest.db"
 
         fun build(context: Context): AppDatabase =
@@ -145,5 +145,16 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+    /**
+     * v3 -> v4：简要训练记录。
+     * 只新增可空的“是否提前结束”列，不清空/重建任何已有表。
+     * 旧训练记录该列为 null，展示时按实际完成组数推断，不补造数据。
+     */
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE workout_sessions ADD COLUMN ended_early INTEGER")
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 }

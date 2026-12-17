@@ -80,7 +80,17 @@ class RestTimerService : Service() {
                 repository.endRest()
                 return START_NOT_STICKY
             }
-            ACTION_CHECK -> scope.launch { repository.checkCompletion() }
+            ACTION_CHECK -> scope.launch {
+                val running = repository.phase.value as? TimerPhase.Running
+                if (running != null) {
+                    repository.checkCompletion(
+                        expectedRecordId = running.rest.recordId,
+                        expectedEndAtElapsed = running.rest.endAtElapsed,
+                    )
+                } else {
+                    repository.checkCompletion()
+                }
+            }
             else -> Unit
         }
 
@@ -148,7 +158,10 @@ class RestTimerService : Service() {
         endCheckJob = scope.launch {
             val remaining = rest.endAtElapsed - SystemClock.elapsedRealtime()
             if (remaining > 0L) delay(remaining + 80L)
-            repository.checkCompletion()
+            repository.checkCompletion(
+                expectedRecordId = rest.recordId,
+                expectedEndAtElapsed = rest.endAtElapsed,
+            )
         }
     }
 

@@ -130,6 +130,19 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
+    /**
+     * 定向撤掉“休息已结束”通知（只撤完成通知 ID，不影响前台计时通知）。
+     * 用户回到应用、开始下一组或开始新一轮时调用，重复调用安全。
+     */
+    fun clearCompleted() {
+        try {
+            compat.cancel(NOTIFICATION_ID_COMPLETED)
+            Log.i(TAG, "completion notification cleared")
+        } catch (_: SecurityException) {
+            Log.w(TAG, "clear completion notification blocked")
+        }
+    }
+
     private fun openAppIntent(): PendingIntent =
         PendingIntent.getActivity(
             context,

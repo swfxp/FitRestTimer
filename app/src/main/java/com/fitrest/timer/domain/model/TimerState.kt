@@ -34,6 +34,8 @@ data class ActiveRest(
     val endAtElapsed: Long,
     /** 是否已经播放过到点提醒；用于保证只提醒一次。 */
     val alerted: Boolean = false,
+    /** 用户是否已经看到这次休息的结束提醒；与 alerted 分开记录。 */
+    val completionViewed: Boolean = false,
     /** 关联的训练 ID；独立计时器为 null。 */
     val sessionId: String? = null,
     /** 触发这次休息的组记录 ID；独立计时器为 null。 */

@@ -7,17 +7,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -52,6 +51,11 @@ import com.fitrest.timer.data.db.dao.PlanItemView
 import com.fitrest.timer.data.repository.PlanItemDraft
 import com.fitrest.timer.domain.PlanValidation
 import com.fitrest.timer.domain.TimerMath
+import com.fitrest.timer.ui.components.AppSubHeader
+import com.fitrest.timer.ui.components.CircleIconButton
+import com.fitrest.timer.ui.theme.AppShapes
+import com.fitrest.timer.ui.theme.AppSizes
+import com.fitrest.timer.ui.theme.AppSpacing
 import java.util.Locale
 
 @Composable
@@ -73,32 +77,26 @@ fun PlanEditorScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(
+                horizontal = AppSpacing.pageHorizontal,
+                vertical = AppSpacing.pageVertical,
+            ),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = viewModel::closeEditor) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = plan?.name ?: "计划",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
+        AppSubHeader(
+            title = plan?.name ?: "计划",
+            subtitle = if (loading) "加载中…" else "${items.size} 个动作 · 修改立即保存",
+            onBack = viewModel::closeEditor,
+            trailing = {
+                CircleIconButton(
+                    onClick = { showRename = true },
+                    contentDescription = "重命名计划",
+                    icon = Icons.Filled.Edit,
+                    enabled = plan != null && !loading,
                 )
-                Text(
-                    text = if (loading) "加载中…" else "${items.size} 个动作 · 修改立即保存",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(
-                onClick = { showRename = true },
-                enabled = plan != null && !loading,
-            ) {
-                Icon(Icons.Filled.Edit, contentDescription = "重命名计划")
-            }
-        }
+            },
+        )
+
+        Spacer(Modifier.height(AppSpacing.cardGap))
 
         when {
             // 加载时保持空白，不显示转圈或“还没有动作”，避免闪一下。
@@ -117,14 +115,14 @@ fun PlanEditorScreen(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                     ),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = AppShapes.card,
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(24.dp),
+                            .padding(AppSpacing.largeCardPadding),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.item),
                     ) {
                         Text(
                             text = "还没有动作",
@@ -136,46 +134,48 @@ fun PlanEditorScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(onClick = { showAdd = true }) {
+                        Button(
+                            onClick = { showAdd = true },
+                            modifier = Modifier.heightIn(min = AppSizes.primaryButton),
+                            shape = AppShapes.pill,
+                        ) {
                             Icon(Icons.Filled.Add, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("添加动作")
+                            Spacer(Modifier.width(AppSpacing.compact))
+                            Text("添加动作", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
 
             else -> {
-                items.forEachIndexed { index, item ->
-                    PlanItemCard(
-                        view = item,
-                        index = index,
-                        total = items.size,
-                        onMoveUp = { viewModel.moveItem(planId, item.item.id, -1) },
-                        onMoveDown = { viewModel.moveItem(planId, item.item.id, 1) },
-                        onEdit = { editTarget = item },
-                        onDelete = { deleteTarget = item },
-                    )
-                }
-                Button(
-                    onClick = { showAdd = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("添加动作", fontWeight = FontWeight.SemiBold)
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.item)) {
+                    items.forEachIndexed { index, item ->
+                        PlanItemCard(
+                            view = item,
+                            index = index,
+                            total = items.size,
+                            onMoveUp = { viewModel.moveItem(planId, item.item.id, -1) },
+                            onMoveDown = { viewModel.moveItem(planId, item.item.id, 1) },
+                            onEdit = { editTarget = item },
+                            onDelete = { deleteTarget = item },
+                        )
+                    }
+                    Button(
+                        onClick = { showAdd = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = AppSizes.primaryButton),
+                        shape = AppShapes.pill,
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("添加动作", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
 
-        Text(
-            text = "空计划不能开始训练。训练开始时会保存计划快照，之后修改模板不会影响已开始的训练。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Spacer(Modifier.height(AppSpacing.sectionLarge))
     }
 
     if (showAdd && plan != null && !loading) {
@@ -203,6 +203,7 @@ fun PlanEditorScreen(
     deleteTarget?.let { view ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
+            shape = AppShapes.dialog,
             title = { Text("删除动作？") },
             text = {
                 Text("将「${view.exerciseName}」从本计划移除。已保存的训练记录不受影响。")
@@ -260,12 +261,12 @@ private fun PlanItemCard(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
         ),
-        shape = RoundedCornerShape(18.dp),
+        shape = AppShapes.card,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 4.dp, top = 14.dp, bottom = 14.dp),
+                .padding(start = AppSpacing.cardPadding, end = 4.dp, top = 16.dp, bottom = 16.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Text(
@@ -388,20 +389,26 @@ private fun PlanItemDialog(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .imePadding(),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onDismiss) { Text("取消") }
-                    Spacer(Modifier.weight(1f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = AppSpacing.item,
+                            vertical = AppSpacing.compact,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         text = if (existing == null) "添加动作" else "编辑动作",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("取消") }
                     TextButton(
                         onClick = {
                             attempted = true
@@ -421,110 +428,129 @@ private fun PlanItemDialog(
                     ) { Text("保存") }
                 }
 
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it.take(PlanValidation.MAX_EXERCISE_NAME) },
-                    label = { Text("动作名称") },
-                    singleLine = true,
-                    isError = attempted && !nameValid,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = sets,
-                    onValueChange = { sets = it.filter(Char::isDigit).take(2) },
-                    label = { Text("训练组数") },
-                    singleLine = true,
-                    isError = attempted && !setsValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            horizontal = AppSpacing.pageHorizontal,
+                            vertical = AppSpacing.pageVertical,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.cardGap),
+                ) {
                     OutlinedTextField(
-                        value = restMinutes,
-                        onValueChange = {
-                            restMinutes = it.filter(Char::isDigit).take(2)
-                        },
-                        label = { Text("休息（分钟）") },
+                        value = name,
+                        onValueChange = { name = it.take(PlanValidation.MAX_EXERCISE_NAME) },
+                        label = { Text("动作名称") },
                         singleLine = true,
-                        isError = attempted && !restValid,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
+                        isError = attempted && !nameValid,
+                        shape = AppShapes.input,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+
                     OutlinedTextField(
-                        value = restSeconds,
-                        onValueChange = {
-                            restSeconds = it.filter(Char::isDigit).take(4)
-                        },
-                        label = { Text("秒") },
+                        value = sets,
+                        onValueChange = { sets = it.filter(Char::isDigit).take(2) },
+                        label = { Text("训练组数") },
                         singleLine = true,
-                        isError = attempted && !restValid,
+                        isError = attempted && !setsValid,
+                        shape = AppShapes.input,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                }
-                Text(
-                    text = if (totalRestSeconds == 0) {
-                        "休息总时长：无休息（0 秒）"
-                    } else {
-                        "休息总时长：${TimerMath.formatSeconds(totalRestSeconds.toLong())}"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
 
-                OutlinedTextField(
-                    value = targetReps,
-                    onValueChange = {
-                        targetReps = it.filter(Char::isDigit).take(3)
-                    },
-                    label = { Text("目标次数（可选）") },
-                    singleLine = true,
-                    isError = attempted && !repsValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = targetWeight,
-                    onValueChange = { input ->
-                        targetWeight = input
-                            .filter { it.isDigit() || it == '.' || it == ',' }
-                            .take(6)
-                    },
-                    label = { Text("目标重量 kg（可选）") },
-                    singleLine = true,
-                    isError = attempted && !weightValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it.take(PlanValidation.MAX_NOTE) },
-                    label = { Text("备注（可选）") },
-                    minLines = 2,
-                    maxLines = 4,
-                    isError = attempted && !noteValid,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (attempted && !allValid) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedTextField(
+                            value = restMinutes,
+                            onValueChange = {
+                                restMinutes = it.filter(Char::isDigit).take(2)
+                            },
+                            label = { Text("休息（分钟）") },
+                            singleLine = true,
+                            isError = attempted && !restValid,
+                            shape = AppShapes.input,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = restSeconds,
+                            onValueChange = {
+                                restSeconds = it.filter(Char::isDigit).take(4)
+                            },
+                            label = { Text("秒") },
+                            singleLine = true,
+                            isError = attempted && !restValid,
+                            shape = AppShapes.input,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     Text(
-                        text = "请检查：动作名称不能为空；组数 1–20；休息 0–99:59；" +
-                            "目标次数 1–999；目标重量 0–999.9；备注最多 200 字。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        text = if (totalRestSeconds == 0) {
+                            "休息总时长：无休息（0 秒）"
+                        } else {
+                            "休息总时长：${TimerMath.formatSeconds(totalRestSeconds.toLong())}"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
 
-                Text(
-                    text = "目标次数和重量是计划目标值。没有实际填写/确认时，不会把它们记为实际完成数据。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(20.dp))
+                    OutlinedTextField(
+                        value = targetReps,
+                        onValueChange = {
+                            targetReps = it.filter(Char::isDigit).take(3)
+                        },
+                        label = { Text("目标次数（可选）") },
+                        singleLine = true,
+                        isError = attempted && !repsValid,
+                        shape = AppShapes.input,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = targetWeight,
+                        onValueChange = { input ->
+                            targetWeight = input
+                                .filter { it.isDigit() || it == '.' || it == ',' }
+                                .take(6)
+                        },
+                        label = { Text("目标重量 kg（可选）") },
+                        singleLine = true,
+                        isError = attempted && !weightValid,
+                        shape = AppShapes.input,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it.take(PlanValidation.MAX_NOTE) },
+                        label = { Text("备注（可选）") },
+                        minLines = 2,
+                        maxLines = 4,
+                        isError = attempted && !noteValid,
+                        shape = AppShapes.input,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    if (attempted && !allValid) {
+                        Text(
+                            text = "请检查：动作名称不能为空；组数 1–20；休息 0–99:59；" +
+                                "目标次数 1–999；目标重量 0–999.9；备注最多 200 字。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
+                    Text(
+                        text = "目标次数和重量是计划目标值。没有实际填写/确认时，不会把它们记为实际完成数据。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(20.dp))
+                }
             }
         }
     }

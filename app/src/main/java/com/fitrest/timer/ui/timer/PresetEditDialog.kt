@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +21,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.fitrest.timer.data.db.entity.PresetEntity
 import com.fitrest.timer.domain.TimerMath
+import com.fitrest.timer.ui.theme.AppShapes
 
 @Composable
 fun PresetEditDialog(
@@ -46,15 +48,20 @@ fun PresetEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = AppShapes.dialog,
         title = { Text("编辑预设") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.imePadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(20) },
                     label = { Text("名称") },
                     singleLine = true,
                     isError = attempted && !nameValid,
+                    shape = AppShapes.input,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -65,6 +72,7 @@ fun PresetEditDialog(
                         },
                         label = { Text("分钟") },
                         singleLine = true,
+                        shape = AppShapes.input,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number
                         ),
@@ -77,6 +85,7 @@ fun PresetEditDialog(
                         },
                         label = { Text("秒") },
                         singleLine = true,
+                        shape = AppShapes.input,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number
                         ),

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.fitrest.timer.FitRestApp
+import com.fitrest.timer.alarm.RestAlarmScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,7 +24,14 @@ class RestAlarmReceiver : BroadcastReceiver() {
         val app = context.applicationContext as FitRestApp
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
             try {
-                val claimed = app.timerRepository.checkCompletion()
+                val recordId = intent.getStringExtra(RestAlarmScheduler.EXTRA_RECORD_ID)
+                val endAtElapsed = intent
+                    .getLongExtra(RestAlarmScheduler.EXTRA_END_AT_ELAPSED, -1L)
+                    .takeIf { it >= 0L }
+                val claimed = app.timerRepository.checkCompletion(
+                    expectedRecordId = recordId,
+                    expectedEndAtElapsed = endAtElapsed,
+                )
                 Log.i(TAG, "alarm completion claimed=$claimed")
                 if (!claimed) {
                     // 闹钟提前到达（例如系统时间被修改）或状态已变化：

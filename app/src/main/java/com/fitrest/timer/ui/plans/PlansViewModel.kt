@@ -11,7 +11,10 @@ import com.fitrest.timer.data.db.entity.PlanEntity
 import com.fitrest.timer.data.repository.PlanItemDraft
 import com.fitrest.timer.data.repository.PlanRepository
 import com.fitrest.timer.data.repository.TimerRepository
+import com.fitrest.timer.data.repository.WorkoutHistoryRepository
 import com.fitrest.timer.data.repository.WorkoutRepository
+import com.fitrest.timer.domain.model.WorkoutHistoryDetail
+import com.fitrest.timer.domain.model.WorkoutHistoryEntry
 import com.fitrest.timer.domain.model.WorkoutPhase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -21,10 +24,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -33,6 +38,7 @@ class PlansViewModel(
     private val planRepository: PlanRepository,
     private val workoutRepository: WorkoutRepository,
     private val timerRepository: TimerRepository,
+    private val historyRepository: WorkoutHistoryRepository,
 ) : ViewModel() {
 
     val plans: StateFlow<List<PlanEntity>> = planRepository.plans.stateIn(
@@ -84,6 +90,37 @@ class PlansViewModel(
     val summary = workoutRepository.summary
     val loading = workoutRepository.loading
     val timerPhase = timerRepository.phase
+
+    /**
+     * null 表示历史记录还在读取；空列表才表示“确实没有记录”，
+     * 避免打开记录页时先闪一下空状态。
+     */
+    val historyEntries: StateFlow<List<WorkoutHistoryEntry>?> = historyRepository
+        .observeHistory()
+        .stateIn<List<WorkoutHistoryEntry>?>(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            null,
+        )
+
+    private val _historyRoute = MutableStateFlow<HistoryRoute?>(null)
+    val historyRoute: StateFlow<HistoryRoute?> = _historyRoute.asStateFlow()
+
+    val historyDetail: StateFlow<WorkoutHistoryDetail?> = _historyRoute
+        .map { route -> (route as? HistoryRoute.Detail)?.entry?.sessionId }
+        .distinctUntilChanged()
+        .flatMapLatest { sessionId ->
+            if (sessionId == null) {
+                flowOf(null)
+            } else {
+                flow<WorkoutHistoryDetail?> {
+                    // 先发加载占位，避免显示上一条记录。
+                    emit(null)
+                    emitAll(historyRepository.observeDetail(sessionId))
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -142,6 +179,25 @@ class PlansViewModel(
 
     fun moveItem(planId: String, itemId: String, direction: Int) = launchAction {
         planRepository.moveItem(planId, itemId, direction)
+    }
+
+    // ------------------------------------------------------------- history
+
+    fun openHistory() {
+        _historyRoute.value = HistoryRoute.List
+    }
+
+    fun openHistoryDetail(entry: WorkoutHistoryEntry, fromList: Boolean) {
+        _historyRoute.value = HistoryRoute.Detail(entry = entry, fromList = fromList)
+    }
+
+    fun historyBack() {
+        val route = _historyRoute.value ?: return
+        _historyRoute.value = if (route is HistoryRoute.Detail && route.fromList) {
+            HistoryRoute.List
+        } else {
+            null
+        }
     }
 
     // -------------------------------------------------------------- workout
@@ -234,6 +290,10 @@ class PlansViewModel(
 
     fun isWorkoutActive(): Boolean = runtime.value.phase != WorkoutPhase.IDLE
 
+    fun setWorkoutRestVisible(visible: Boolean) = timerRepository.setWorkoutRestVisible(visible)
+
+    fun clearCompletedReminder() = timerRepository.clearCompletedReminder()
+
     // -------------------------------------------------------------- helpers
 
     private fun launchAction(block: suspend () -> Unit) {
@@ -261,8 +321,20 @@ class PlansViewModel(
                     planRepository = app.planRepository,
                     workoutRepository = app.workoutRepository,
                     timerRepository = app.timerRepository,
+                    historyRepository = app.workoutHistoryRepository,
                 )
             }
         }
     }
+}
+
+/** 计划页内部的训练记录导航。 */
+sealed interface HistoryRoute {
+    data object List : HistoryRoute
+
+    data class Detail(
+        val entry: WorkoutHistoryEntry,
+        /** 从记录列表进入时返回列表；从首页“上次训练”进入时返回计划首页。 */
+        val fromList: Boolean,
+    ) : HistoryRoute
 }

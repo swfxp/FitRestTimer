@@ -2,6 +2,7 @@ package com.fitrest.timer.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -54,6 +55,12 @@ fun FitRestTheme(
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
         typography = Typography(),
+        shapes = Shapes(
+            small = AppShapes.small,
+            medium = AppShapes.input,
+            large = AppShapes.card,
+            extraLarge = AppShapes.largeCard,
+        ),
         content = content,
     )
 }

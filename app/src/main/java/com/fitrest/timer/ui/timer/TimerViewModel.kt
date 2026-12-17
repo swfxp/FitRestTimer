@@ -25,6 +25,7 @@ class TimerViewModel(
 
     val phase = timerRepository.phase
     val soundEnabled = timerRepository.soundEnabled
+    val keyHapticsEnabled = timerRepository.keyHapticsEnabled
 
     private val _autoNextSet = MutableStateFlow(timerRepository.isAutoNextSetEnabled())
     val autoNextSet: StateFlow<Boolean> = _autoNextSet.asStateFlow()
@@ -66,6 +67,12 @@ class TimerViewModel(
 
     fun setSoundEnabled(enabled: Boolean) = timerRepository.setSoundEnabled(enabled)
 
+    fun setKeyHapticsEnabled(enabled: Boolean) = timerRepository.setKeyHapticsEnabled(enabled)
+
+    fun setTimerPageVisible(visible: Boolean) = timerRepository.setTimerPageVisible(visible)
+
+    fun clearCompletedReminder() = timerRepository.clearCompletedReminder()
+
     fun setAutoNextSet(enabled: Boolean) {
         timerRepository.setAutoNextSet(enabled)
         _autoNextSet.value = enabled
@@ -83,8 +90,13 @@ class TimerViewModel(
     }
 
     /** 前台界面的兜底检查；与服务、闹钟共用原子领取逻辑。 */
-    fun checkCompletion() {
-        viewModelScope.launch { timerRepository.checkCompletion() }
+    fun checkCompletion(
+        expectedRecordId: String? = null,
+        expectedEndAtElapsed: Long? = null,
+    ) {
+        viewModelScope.launch {
+            timerRepository.checkCompletion(expectedRecordId, expectedEndAtElapsed)
+        }
     }
 
     fun rescheduleAlarm() = timerRepository.ensureAlarmScheduled()

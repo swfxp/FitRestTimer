@@ -3,6 +3,7 @@ package com.fitrest.timer.data.prefs
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.SystemClock
+import com.fitrest.timer.domain.CompletionPolicy
 import com.fitrest.timer.domain.SettingsDefaultPolicy
 import com.fitrest.timer.domain.model.ActiveRest
 import com.fitrest.timer.domain.model.TimerPhase
@@ -47,7 +48,7 @@ class TimerStateStore(context: Context) {
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
         val remainingElapsed = rest.endAtElapsed - nowElapsed
-        val plausibleMax = rest.totalPlannedMillis + REBOOT_TOLERANCE_MS
+        val plausibleMax = rest.totalPlannedMillis + CompletionPolicy.REBOOT_TOLERANCE_MS
 
         when {
             remainingElapsed in 1L..plausibleMax -> TimerPhase.Running(rest)
@@ -61,7 +62,7 @@ class TimerStateStore(context: Context) {
                         startedAtElapsed = newEndElapsed - rest.totalPlannedMillis,
                         endAtElapsed = newEndElapsed,
                     )
-                    persistRunning(adjusted)
+                    persist(adjusted, PHASE_RUNNING)
                     TimerPhase.Running(adjusted)
                 } else {
                     TimerPhase.Finished(rest)
@@ -75,15 +76,11 @@ class TimerStateStore(context: Context) {
     // ------------------------------------------------------------------ write
 
     fun saveRunning(rest: ActiveRest) = synchronized(LOCK) {
-        persistRunning(rest)
+        persist(rest, PHASE_RUNNING)
     }
 
     fun savePaused(rest: ActiveRest, remainingMillis: Long) = synchronized(LOCK) {
-        persistRunning(rest)
-        timerPrefs.edit()
-            .putString(KEY_PHASE, PHASE_PAUSED)
-            .putLong(KEY_PAUSED_REMAINING_MS, remainingMillis.coerceAtLeast(0L))
-            .commit()
+        persist(rest, PHASE_PAUSED, remainingMillis.coerceAtLeast(0L))
     }
 
     fun clear() = synchronized(LOCK) {
@@ -93,34 +90,70 @@ class TimerStateStore(context: Context) {
     /**
      * 原子地领取“倒计时到点”事件：
      * - 只有 prefs 仍处于 RUNNING 且尚未提醒时才成功；
+     * - 如果调用方带了 recordId / endAtElapsed，必须与当前休息一致，
+     *   迟到的旧回调（加时、提前结束、换组后）不会领取新休息的到点事件；
      * - 成功时立刻写入 FINISHED + alerted，保证 AlarmManager、前台服务、
      *   界面定时检查三个来源中只有一个能播放提醒。
      */
     fun claimCompletion(
         nowElapsed: Long = SystemClock.elapsedRealtime(),
         nowWall: Long = System.currentTimeMillis(),
+        expectedRecordId: String? = null,
+        expectedEndAtElapsed: Long? = null,
     ): ActiveRest? = synchronized(LOCK) {
         if (timerPrefs.getString(KEY_PHASE, PHASE_IDLE) != PHASE_RUNNING) {
             return@synchronized null
         }
         val rest = readActiveRest() ?: return@synchronized null
         if (rest.alerted) return@synchronized null
-
-        val remainingElapsed = rest.endAtElapsed - nowElapsed
-        val rebooted = remainingElapsed > rest.totalPlannedMillis + REBOOT_TOLERANCE_MS
-        val reached = if (rebooted) {
-            nowWall >= rest.endAtWall
-        } else {
-            nowElapsed >= rest.endAtElapsed
+        if (!CompletionPolicy.matchesExpected(rest, expectedRecordId, expectedEndAtElapsed)) {
+            return@synchronized null
         }
-        if (!reached) return@synchronized null
+        if (!CompletionPolicy.hasReached(rest, nowElapsed, nowWall)) {
+            return@synchronized null
+        }
 
-        val finished = rest.copy(alerted = true)
-        timerPrefs.edit()
-            .putString(KEY_PHASE, PHASE_FINISHED)
-            .putBoolean(KEY_ALERTED, true)
-            .commit()
+        val finished = rest.copy(alerted = true, completionViewed = false)
+        persist(finished, PHASE_FINISHED)
         finished
+    }
+
+    /**
+     * 记录用户已经看到这次休息的结束提醒。只更新“已查看”标记，
+     * 不改变超时显示或休息记录。
+     *
+     * 如果进程是在到点后才启动的（prefs 仍是 RUNNING，但时间已经到点），
+     * 恢复页面会直接显示“休息已完成”；此时也把状态落为 FINISHED + 已查看，
+     * 避免迟到的闹钟再次播放已查看的提醒。
+     */
+    fun markCompletionViewed(
+        recordId: String? = null,
+        nowElapsed: Long = SystemClock.elapsedRealtime(),
+        nowWall: Long = System.currentTimeMillis(),
+    ): ActiveRest? = synchronized(LOCK) {
+        val phase = timerPrefs.getString(KEY_PHASE, PHASE_IDLE)
+        val rest = readActiveRest() ?: return@synchronized null
+        if (recordId != null && rest.recordId != recordId) return@synchronized null
+        when (phase) {
+            PHASE_FINISHED -> {
+                if (rest.completionViewed) return@synchronized rest
+                val updated = rest.copy(completionViewed = true)
+                persist(updated, PHASE_FINISHED)
+                updated
+            }
+
+            PHASE_RUNNING -> {
+                if (!CompletionPolicy.hasReached(rest, nowElapsed, nowWall)) {
+                    return@synchronized null
+                }
+                if (rest.completionViewed) return@synchronized rest
+                val updated = rest.copy(completionViewed = true)
+                persist(updated, PHASE_FINISHED)
+                updated
+            }
+
+            else -> null
+        }
     }
 
     // ------------------------------------------------------------------ sound
@@ -129,6 +162,15 @@ class TimerStateStore(context: Context) {
 
     fun setSoundEnabled(enabled: Boolean) {
         appPrefs.edit().putBoolean(KEY_SOUND_ENABLED, enabled).apply()
+    }
+
+    // ---------------------------------------------------------------- haptics
+
+    fun isKeyHapticsEnabled(): Boolean =
+        appPrefs.getBoolean(KEY_KEY_HAPTICS_ENABLED, true)
+
+    fun setKeyHapticsEnabled(enabled: Boolean) {
+        appPrefs.edit().putBoolean(KEY_KEY_HAPTICS_ENABLED, enabled).apply()
     }
 
     fun wasNotificationPermissionAsked(): Boolean =
@@ -206,9 +248,13 @@ class TimerStateStore(context: Context) {
 
     // ---------------------------------------------------------------- helpers
 
-    private fun persistRunning(rest: ActiveRest) {
-        timerPrefs.edit()
-            .putString(KEY_PHASE, PHASE_RUNNING)
+    private fun persist(
+        rest: ActiveRest,
+        phase: String,
+        pausedRemainingMillis: Long? = null,
+    ) {
+        val editor = timerPrefs.edit()
+            .putString(KEY_PHASE, phase)
             .putString(KEY_RECORD_ID, rest.recordId)
             .putLong(KEY_PRESET_ID, rest.presetId ?: NO_PRESET)
             .putString(KEY_PRESET_NAME, rest.presetName)
@@ -219,10 +265,14 @@ class TimerStateStore(context: Context) {
             .putLong(KEY_END_WALL, rest.endAtWall)
             .putLong(KEY_END_ELAPSED, rest.endAtElapsed)
             .putBoolean(KEY_ALERTED, rest.alerted)
+            .putBoolean(KEY_COMPLETION_VIEWED, rest.completionViewed)
             .putString(KEY_SESSION_ID, rest.sessionId)
             .putString(KEY_WORKOUT_SET_ID, rest.workoutSetId)
             .putBoolean(KEY_AUTO_START_NEXT_SET, rest.autoStartNextSet)
-            .commit()
+        if (pausedRemainingMillis != null) {
+            editor.putLong(KEY_PAUSED_REMAINING_MS, pausedRemainingMillis)
+        }
+        editor.commit()
     }
 
     private fun readActiveRest(): ActiveRest? {
@@ -239,6 +289,7 @@ class TimerStateStore(context: Context) {
             endAtWall = timerPrefs.getLong(KEY_END_WALL, 0L),
             endAtElapsed = timerPrefs.getLong(KEY_END_ELAPSED, 0L),
             alerted = timerPrefs.getBoolean(KEY_ALERTED, false),
+            completionViewed = timerPrefs.getBoolean(KEY_COMPLETION_VIEWED, false),
             sessionId = timerPrefs.getString(KEY_SESSION_ID, null),
             workoutSetId = timerPrefs.getString(KEY_WORKOUT_SET_ID, null),
             autoStartNextSet = timerPrefs.getBoolean(KEY_AUTO_START_NEXT_SET, false),
@@ -260,12 +311,14 @@ class TimerStateStore(context: Context) {
         private const val KEY_END_WALL = "end_wall"
         private const val KEY_END_ELAPSED = "end_elapsed"
         private const val KEY_ALERTED = "alerted"
+        private const val KEY_COMPLETION_VIEWED = "completion_viewed"
         private const val KEY_PAUSED_REMAINING_MS = "paused_remaining_ms"
         private const val KEY_SESSION_ID = "session_id"
         private const val KEY_WORKOUT_SET_ID = "workout_set_id"
         private const val KEY_AUTO_START_NEXT_SET = "auto_start_next_set"
 
         private const val KEY_SOUND_ENABLED = "sound_enabled"
+        private const val KEY_KEY_HAPTICS_ENABLED = "key_haptics_enabled"
         private const val KEY_NOTIFICATION_ASKED = "notification_asked"
         private const val KEY_EXACT_ALARM_ASKED = "exact_alarm_asked"
         private const val KEY_BACKGROUND_GUIDE_SHOWN = "background_guide_shown"
@@ -279,7 +332,6 @@ class TimerStateStore(context: Context) {
         private const val PHASE_PAUSED = "paused"
 
         private const val NO_PRESET = -1L
-        private const val REBOOT_TOLERANCE_MS = 5_000L
 
         private val LOCK = Any()
     }

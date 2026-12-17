@@ -193,7 +193,10 @@ class WorkoutRepository(
         var timerPhase = timerRepository.phase.value
         if (timerPhase is TimerPhase.Finished && timerRest != null && !timerRest.alerted) {
             // 进程重建时如果到点提醒还没领取，先补一次，再决定是否自动切组。
-            timerRepository.checkCompletion()
+            timerRepository.checkCompletion(
+                expectedRecordId = timerRest.recordId,
+                expectedEndAtElapsed = timerRest.endAtElapsed,
+            )
             timerPhase = timerRepository.phase.value
             timerRest = timerRepository.currentRest()?.takeIf { it.sessionId == session.id }
         }
@@ -314,7 +317,10 @@ class WorkoutRepository(
         var timerRest = timerRepository.currentRest()?.takeIf { it.sessionId == session.id }
         var timerPhase = timerRepository.phase.value
         if (timerPhase is TimerPhase.Finished && timerRest != null && !timerRest.alerted) {
-            timerRepository.checkCompletion()
+            timerRepository.checkCompletion(
+                expectedRecordId = timerRest.recordId,
+                expectedEndAtElapsed = timerRest.endAtElapsed,
+            )
             timerPhase = timerRepository.phase.value
             timerRest = timerRepository.currentRest()?.takeIf { it.sessionId == session.id }
         }
@@ -415,7 +421,10 @@ class WorkoutRepository(
                         if (timer.rest.sessionId == session.id) {
                             // 先确保到点提醒已被领取，再切组，避免漏掉提醒。
                             if (!timer.rest.alerted) {
-                                timerRepository.checkCompletion()
+                                timerRepository.checkCompletion(
+                                    expectedRecordId = timer.rest.recordId,
+                                    expectedEndAtElapsed = timer.rest.endAtElapsed,
+                                )
                             }
                             val rest = timerRepository.currentRest()
                             if (rest != null && rest.alerted) {
@@ -541,6 +550,9 @@ class WorkoutRepository(
                 PlanValidation.isValidNote(view.item.note)
         }
         if (!validItems) return@withLock false
+
+        // 开始新训练前先清掉上一轮休息可能残留的结束提醒。
+        timerRepository.clearCompletedReminder()
 
         // 训练期间不允许同时存在独立计时器休息。
         if (timerRepository.currentRest() != null) {
@@ -681,7 +693,21 @@ class WorkoutRepository(
             else -> 1
         }
         val endedSession = if (nextPhase == WorkoutPhase.SUMMARY) {
-            session.copy(endedAt = now, status = "COMPLETED")
+            // 只有所有动作的所有组都实际完成才算“正常完成”；
+            // 如果本次训练里跳过过动作，仍标为提前结束，避免显示成已完成。
+            val allSetsCompleted = _items.value.all { current ->
+                val completed = if (current.id == item.id) {
+                    newCompleted
+                } else {
+                    current.completedSets
+                }
+                completed >= current.targetSets
+            }
+            session.copy(
+                endedAt = now,
+                status = "COMPLETED",
+                endedEarly = !allSetsCompleted,
+            )
         } else {
             session
         }
@@ -760,10 +786,15 @@ class WorkoutRepository(
         if (timerRepository.phase.value is TimerPhase.Paused) {
             return@withLock false
         }
+        // 手动开始下一组前，清掉上一轮休息残留的结束通知（包括自动切组后的通知）。
+        timerRepository.clearCompletedReminder()
         val timerBeforeStart = timerRepository.phase.value
         if (timerBeforeStart is TimerPhase.Finished && !timerBeforeStart.rest.alerted) {
             // 到点提醒还没领取时，先补一次，再结束休息。
-            timerRepository.checkCompletion()
+            timerRepository.checkCompletion(
+                expectedRecordId = timerBeforeStart.rest.recordId,
+                expectedEndAtElapsed = timerBeforeStart.rest.endAtElapsed,
+            )
         }
 
         val now = System.currentTimeMillis()
@@ -831,7 +862,10 @@ class WorkoutRepository(
             if (!paused) {
                 val finishedBefore = timerRepository.phase.value as? TimerPhase.Finished
                 if (finishedBefore != null && !finishedBefore.rest.alerted) {
-                    timerRepository.checkCompletion()
+                    timerRepository.checkCompletion(
+                        expectedRecordId = finishedBefore.rest.recordId,
+                        expectedEndAtElapsed = finishedBefore.rest.endAtElapsed,
+                    )
                 }
                 val finished = timerRepository.phase.value as? TimerPhase.Finished
                 pausedFrom = when {
@@ -978,6 +1012,7 @@ class WorkoutRepository(
             val ended = session.copy(
                 endedAt = System.currentTimeMillis(),
                 status = "COMPLETED",
+                endedEarly = true,
             )
             _session.value = ended
             withContext(Dispatchers.IO) { workoutDao.updateSession(ended) }
@@ -1127,6 +1162,7 @@ class WorkoutRepository(
                 status = "RUNNING",
                 pausedTotalMillis = session.pausedTotalMillis + summaryGap,
                 pausedStartedAt = null,
+                endedEarly = null,
             )
             _session.value = session
             withContext(Dispatchers.IO) { workoutDao.updateSession(session) }
@@ -1197,6 +1233,7 @@ class WorkoutRepository(
             status = "COMPLETED",
             pausedTotalMillis = session.pausedTotalMillis + pauseMillis,
             pausedStartedAt = null,
+            endedEarly = true,
         )
         _session.value = ended
         withContext(Dispatchers.IO) { workoutDao.updateSession(ended) }
@@ -1237,6 +1274,7 @@ class WorkoutRepository(
             status = "RUNNING",
             pausedTotalMillis = session.pausedTotalMillis + summaryGap,
             pausedStartedAt = null,
+            endedEarly = null,
         )
         val reopenedItem = item.copy(status = "PENDING")
 

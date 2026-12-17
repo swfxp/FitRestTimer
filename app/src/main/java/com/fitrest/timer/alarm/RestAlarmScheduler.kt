@@ -20,7 +20,7 @@ class RestAlarmScheduler(context: Context) {
     private val alarmManager = appContext.getSystemService(AlarmManager::class.java)
 
     fun schedule(rest: ActiveRest) {
-        val pi = pendingIntent()
+        val pi = pendingIntent(rest)
         alarmManager.cancel(pi)
 
         val delay = (rest.endAtElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
@@ -54,17 +54,26 @@ class RestAlarmScheduler(context: Context) {
         alarmManager.cancel(pendingIntent())
     }
 
-    private fun pendingIntent(): PendingIntent =
+    private fun pendingIntent(rest: ActiveRest? = null): PendingIntent =
         PendingIntent.getBroadcast(
             appContext,
             REQUEST_CODE,
-            Intent(appContext, RestAlarmReceiver::class.java).setAction(ACTION_REST_ALARM),
+            Intent(appContext, RestAlarmReceiver::class.java)
+                .setAction(ACTION_REST_ALARM)
+                .apply {
+                    if (rest != null) {
+                        putExtra(EXTRA_RECORD_ID, rest.recordId)
+                        putExtra(EXTRA_END_AT_ELAPSED, rest.endAtElapsed)
+                    }
+                },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
     companion object {
         private const val TAG = "FitRestTimer"
         const val ACTION_REST_ALARM = "com.fitrest.timer.action.REST_ALARM"
+        const val EXTRA_RECORD_ID = "record_id"
+        const val EXTRA_END_AT_ELAPSED = "end_at_elapsed"
         private const val REQUEST_CODE = 4101
     }
 }

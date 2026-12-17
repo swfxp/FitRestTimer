@@ -8,6 +8,7 @@ import com.fitrest.timer.data.prefs.WorkoutStateStore
 import com.fitrest.timer.data.repository.PlanRepository
 import com.fitrest.timer.data.repository.PresetRepository
 import com.fitrest.timer.data.repository.TimerRepository
+import com.fitrest.timer.data.repository.WorkoutHistoryRepository
 import com.fitrest.timer.data.repository.WorkoutRepository
 import com.fitrest.timer.service.NotificationHelper
 
@@ -26,6 +27,9 @@ class FitRestApp : Application() {
         private set
 
     lateinit var workoutRepository: WorkoutRepository
+        private set
+
+    lateinit var workoutHistoryRepository: WorkoutHistoryRepository
         private set
 
     lateinit var timerStateStore: TimerStateStore
@@ -62,5 +66,6 @@ class FitRestApp : Application() {
             timerRepository = timerRepository,
             stateStore = workoutStateStore,
         )
+        workoutHistoryRepository = WorkoutHistoryRepository(database.workoutDao())
     }
 }
